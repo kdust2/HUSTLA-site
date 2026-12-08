@@ -78,4 +78,5 @@ http.createServer(async (req, res) => {
 }).listen(port, () => console.log(`HUSTLA listening on ${port}, serving ${root}`));
 
 // Deadlines, expiries, reminders and automatic approvals also run on a timer, so they fire even when nobody is visiting.
-setInterval(() => { runSweep().catch((error) => console.error('timed sweep failed', error instanceof Error ? error.message : error)); }, 5 * 60_000);
+// Every 20 minutes (not more often): each run wakes the database, and a database that never sleeps uses up its compute hours faster.
+setInterval(() => { runSweep().catch((error) => console.error('timed sweep failed', error instanceof Error ? error.message : error)); }, 20 * 60_000);

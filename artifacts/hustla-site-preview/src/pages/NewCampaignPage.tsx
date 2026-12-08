@@ -69,7 +69,7 @@ export function NewCampaignPage() {
 
   return (
     <AppShell title="New campaign">
-      <Header eyebrow="Publisher" title="Start a campaign." description="Tell workers exactly what to make. The full cost is reserved from your wallet, and new campaigns are reviewed within 24 hours." action={<Link className="btn" href="/dashboard" data-testid="link-cancel-campaign">Cancel</Link>} />
+      <Header eyebrow="Publisher" title="Start a campaign." description="Tell workers exactly what to make. The full cost is reserved from your wallet, and new campaigns are reviewed within 24 hours." />
       <ol className="steps" aria-label="Progress">
         {['Brief', 'Deliverable', 'Budget', 'Review'].map((label, index) => (
           <li key={label} className={step === index + 1 ? 'on' : step > index + 1 ? 'done' : ''} aria-current={step === index + 1 ? 'step' : undefined}>{index + 1} {label}</li>

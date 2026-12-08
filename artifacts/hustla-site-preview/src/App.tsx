@@ -14,6 +14,9 @@ import { WalletPage } from '@/pages/WalletPage';
 import { CampaignDetailPage } from '@/pages/CampaignDetailPage';
 import { TaskPage } from '@/pages/TaskPage';
 import { NotificationsPage } from '@/pages/NotificationsPage';
+import { VerifyEmailPage, EMAIL_SENT_KEY } from '@/pages/VerifyEmailPage';
+import { AccountPage } from '@/pages/AccountPage';
+import { FLASH_KEY } from '@/lib/campaigns';
 import { TermsPage, PrivacyPage, RefundsPage, ComplaintsPage } from '@/pages/LegalPages';
 import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage';
 import { ResetPasswordPage } from '@/pages/ResetPasswordPage';
@@ -27,24 +30,27 @@ function Loading() {
   return <div className="auth-wrap"><div className="auth-panel"><p className="auth-caption" role="status">Loading…</p></div></div>;
 }
 
-function Protected({ children, admin = false }: { children: ReactNode; admin?: boolean }) {
-  const { user, isSignedIn, loading } = useAuth();
+function Protected({ children, admin = false, allowUnverified = false }: { children: ReactNode; admin?: boolean; allowUnverified?: boolean }) {
+  const { user, isSignedIn, loading, needsVerification } = useAuth();
   if (loading) return <Loading />;
   if (!isSignedIn) return <Redirect to="/sign-in" />;
   // The admin account only uses the admin area; member pages are for member accounts.
   if (user?.isAdmin && !admin) return <Redirect to="/admin" />;
+  // New members confirm their email with a code before using the platform.
+  if (needsVerification && !allowUnverified) return <Redirect to="/verify-email" />;
   return <>{children}</>;
 }
 
 function HomeRedirect() {
-  const { user, isSignedIn, loading } = useAuth();
+  const { user, isSignedIn, loading, needsVerification } = useAuth();
   if (loading) return <Loading />;
-  if (isSignedIn) return <Redirect to={user?.isAdmin ? '/admin' : '/dashboard'} />;
+  if (isSignedIn) return <Redirect to={user?.isAdmin ? '/admin' : needsVerification ? '/verify-email' : '/dashboard'} />;
   return <HomePage />;
 }
 
 function AuthScreen({ mode }: { mode: 'in' | 'up' }) {
-  const { signIn, signUp, user, isSignedIn, loading } = useAuth();
+  const { signIn, signUp, user, isSignedIn, loading, needsVerification } = useAuth();
+  const [flash] = useState(() => { try { const text = window.sessionStorage.getItem(FLASH_KEY); if (text) window.sessionStorage.removeItem(FLASH_KEY); return text ?? ''; } catch { return ''; } });
   const [, setLocation] = useLocation();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -54,17 +60,18 @@ function AuthScreen({ mode }: { mode: 'in' | 'up' }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  if (!loading && isSignedIn) return <Redirect to={user?.isAdmin ? '/admin' : '/dashboard'} />;
+  if (!loading && isSignedIn) return <Redirect to={user?.isAdmin ? '/admin' : needsVerification ? '/verify-email' : '/dashboard'} />;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setError('');
     setBusy(true);
     try {
-      const next = mode === 'in'
+      const result = mode === 'in'
         ? await signIn(email.trim(), password)
         : await signUp({ name: name.trim() || email.split('@')[0], email: email.trim(), password, adminCode: needsAdminCode ? adminCode : undefined });
-      setLocation(next.isAdmin ? '/admin' : '/dashboard');
+      if ('emailSent' in result && result.needsVerification && !result.emailSent) { try { window.sessionStorage.setItem(EMAIL_SENT_KEY, '0'); } catch { /* storage can be unavailable */ } }
+      setLocation(result.user.isAdmin ? '/admin' : result.needsVerification ? '/verify-email' : '/dashboard');
     } catch (err) {
       if (err instanceof ApiError && (err.code === 'admin_code_required' || err.code === 'admin_code_invalid')) setNeedsAdminCode(true);
       setError(err instanceof Error ? err.message : 'Something went wrong. Please try again.');
@@ -94,6 +101,7 @@ function AuthScreen({ mode }: { mode: 'in' | 'up' }) {
             <label htmlFor="auth-admin-code" style={{ display: 'block', fontSize: 12, fontWeight: 700, margin: '12px 0 5px' }}>Admin setup code</label>
             <input id="auth-admin-code" className="field" data-testid="input-auth-admin-code" type="password" autoComplete="off" value={adminCode} onChange={(e) => setAdminCode(e.target.value)} />
           </>}
+          {flash && mode === 'in' && <div className="admin-note" role="status" style={{ marginTop: 14 }} data-testid="auth-flash"><p>{flash}</p></div>}
           {error && <div className="notice" role="alert" style={{ marginTop: 14 }}>{error}</div>}
           <button type="submit" className="btn btn-primary" data-testid="button-auth-submit" disabled={busy} style={{ width: '100%', marginTop: 18 }}>{busy ? 'Please wait…' : mode === 'in' ? 'Sign in' : 'Create account'}</button>
           {mode === 'up' && <p className="auth-caption" style={{ textAlign: 'center', margin: '14px 0 0' }}>By creating an account you agree to the <Link href="/terms" data-testid="link-signup-terms">Terms</Link> and <Link href="/privacy" data-testid="link-signup-privacy">Privacy policy</Link>.</p>}
@@ -124,6 +132,8 @@ function AppRoutes() {
       <Route path="/campaigns/:id">{() => <Protected><CampaignDetailPage /></Protected>}</Route>
       <Route path="/tasks/:id">{() => <Protected><TaskPage /></Protected>}</Route>
       <Route path="/notifications">{() => <Protected admin><NotificationsPage /></Protected>}</Route>
+      <Route path="/verify-email">{() => <Protected allowUnverified><VerifyEmailPage /></Protected>}</Route>
+      <Route path="/account">{() => <Protected allowUnverified><AccountPage /></Protected>}</Route>
       <Route path="/wallet">{() => <Protected><WalletPage /></Protected>}</Route>
       <Route path="/admin">{() => <Protected admin><AdminPage /></Protected>}</Route>
       <Route path="/terms" component={TermsPage} />

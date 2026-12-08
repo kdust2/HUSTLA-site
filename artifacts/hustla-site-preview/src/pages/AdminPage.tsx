@@ -20,6 +20,7 @@ const creditKinds = [
   { value: 'earning', label: 'Earnings (withdrawable)' },
   { value: 'pending', label: 'Pending earnings' },
   { value: 'release', label: 'Release pending → withdrawable' },
+  { value: 'refund', label: 'Pay back unused funds (refund)' },
 ];
 type Filter = CampaignStatus | 'all';
 
@@ -273,6 +274,19 @@ export function AdminPage() {
     }
   };
 
+  const confirmMember = async (m: AdminUser) => {
+    setBusyId(m.id);
+    try {
+      await api(`/admin/users/${m.id}/verify`, { method: 'POST', body: {} });
+      notify(`${m.name} is marked as confirmed.`);
+      await loadTab('members', filter);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not save that.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const toggleBrief = (id: number) => setExpanded((prev) => {
     const next = new Set(prev);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -297,6 +311,9 @@ export function AdminPage() {
       {tab === 'home' ? (
         <>
           <Header eyebrow="Admin" title="What needs you today." description={summary ? (waiting ? `${waiting} ${waiting === 1 ? 'thing is' : 'things are'} waiting for you. Tap one to deal with it.` : 'All clear. Nothing is waiting for you.') : 'Loading…'} />
+          {summary && !summary.emailEnabled && (
+            <div className="admin-note" data-testid="email-not-set-up"><p><strong>Email is not set up yet.</strong> New sign-ups are checked against fake and throwaway addresses, but they are not confirmed by email. Set up email to switch on confirmation codes.</p></div>
+          )}
           <div className="todo-grid" data-testid="todo-grid">
             {todo.map((item) => (
               <button key={item.key} type="button" className={`todo-card${item.count ? ' attn' : ''}`} data-testid={`todo-${item.key}`} onClick={item.open}>
@@ -405,13 +422,14 @@ export function AdminPage() {
               <div className="admin-row" key={m.id} data-testid={`admin-member-${m.id}`}>
                 <div className="admin-person">
                   <span className="avatar" aria-hidden="true">{initials(m.name)}</span>
-                  <span><strong>{m.name}{m.isAdmin && <em className="admin-tag">Admin</em>}</strong><small>{m.email}</small></span>
+                  <span><strong>{m.name}{m.isAdmin && <em className="admin-tag">Admin</em>}{!m.verified && <em className="admin-tag warn" data-testid={`unverified-${m.id}`}>Not confirmed</em>}</strong><small>{m.email}</small></span>
                 </div>
                 <div className="admin-row-meta">
                   <span>{m.campaigns} {m.campaigns === 1 ? 'campaign' : 'campaigns'}</span>
                   <span>{m.applications} {m.applications === 1 ? 'application' : 'applications'}</span>
                   <span>Joined {timeAgo(m.createdAt)}</span>
                 </div>
+                {!m.verified && <div className="admin-actions"><button type="button" className="btn btn-small" data-testid={`button-confirm-member-${m.id}`} disabled={busyId === m.id} onClick={() => void confirmMember(m)}>Mark as confirmed</button></div>}
               </div>
             ))}
           </section>

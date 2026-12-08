@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'wouter';
-import { Bell, Briefcase, CircleHelp, Compass, CreditCard, Home, LogOut, Megaphone, Menu, ShieldCheck, Trophy, Wallet, X, Zap } from 'lucide-react';
+import { Bell, Briefcase, CircleHelp, Compass, CreditCard, Home, LogOut, Megaphone, Menu, ShieldCheck, Trophy, User, Wallet, X, Zap } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import { useMode } from '@/lib/mode';
 import { LegalLinks } from '@/components/LegalLinks';
@@ -20,6 +20,7 @@ export const navItems = [
   { href: '/how-it-works', label: 'How it works', icon: Zap },
   { href: '/pricing', label: 'Pricing', icon: CreditCard },
   { href: '/help', label: 'Help', icon: CircleHelp },
+  { href: '/account', label: 'Account', icon: User },
 ];
 
 export function NotificationBell() {

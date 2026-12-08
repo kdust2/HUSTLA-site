@@ -578,3 +578,45 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .admin-back { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin:6px 0 18px; }
 .admin-back h2 { font:700 20px var(--app-font-mono); letter-spacing:-.04em; margin:0; }
 @media (max-width: 700px) { .todo-grid { grid-template-columns:1fr; } .todo-card strong { font-size:28px; } }
+
+
+/* ---------- mobile fixes ---------- */
+/* cards stacked directly in the page always get breathing room */
+.content > .surface, .content > .admin-note, .content > .notice, .content > .admin-cards { margin-bottom:16px; }
+.content > .surface:last-child { margin-bottom:0; }
+.category { display:inline-block; }
+.momo-summary > div { min-width:150px; }
+@media (max-width: 600px) {
+  /* rows with a title plus a status and a button: title first, then status and button on their own line */
+  .task-row { flex-wrap:wrap; row-gap:12px; }
+  .task-row > .task-info { flex:1 1 100%; }
+  .task-row > .pill { margin-right:auto; }
+  .wallet-row { row-gap:10px; }
+  .wallet-row > .wallet-row-main { flex:1 1 100%; }
+  .wallet-row > .pill { margin-right:auto; }
+  .admin-row { gap:10px; }
+  .admin-actions { width:100%; }
+  .admin-actions .btn { flex:1; }
+  .admin-linkrow .btn { flex:1; }
+  .momo-summary .pill { margin-left:0; }
+}
+@media (max-width: 480px) { .float-two { display:none; } }
+@media (max-width: 420px) {
+  .public-header { padding:0 12px; }
+  .public-header .brand { font-size:17px; gap:7px; }
+  .public-header .brand img { width:28px; height:28px; }
+  .public-actions { gap:6px; }
+  .public-actions .btn { padding:0 10px; white-space:nowrap; }
+  .public-actions .btn svg { display:none; }
+  .content { padding-inline:16px; }
+}
+
+/* ---------- verify email / account ---------- */
+.code-input { text-align:center; font:700 28px var(--app-font-mono); letter-spacing:.35em; padding-left:.35em; }
+.danger-zone { border-color:#f1c4bc; }
+.danger-zone .surface-head h2 { color:#a8321e; }
+.blocker-list { margin:8px 0 14px; padding-left:20px; display:grid; gap:6px; font-size:14px; color:#4d596b; }
+.check-row { display:flex; gap:10px; align-items:flex-start; margin:14px 0 4px; font-size:14px; }
+.check-row input { margin-top:3px; width:18px; height:18px; flex:none; }
+
+.admin-tag.warn { background:#fff2d3; color:#8a5d00; }

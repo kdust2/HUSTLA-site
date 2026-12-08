@@ -1,4 +1,4 @@
-export type ApiUser = { id: number; name: string; email: string; isAdmin: boolean };
+export type ApiUser = { id: number; name: string; email: string; isAdmin: boolean; verified: boolean };
 
 export type CampaignStatus = 'pending_review' | 'live' | 'declined' | 'closed';
 export type ApiCampaign = {
@@ -70,7 +70,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
 }
 
 export type AdminSummary = { pending: number; live: number; declined: number; users: number; resets: number; withdrawals: number; unverified: number; deposits: number; disputes: number; fees: number; emailEnabled: boolean };
-export type AdminUser = { id: number; name: string; email: string; createdAt: string; campaigns: number; applications: number; isAdmin: boolean };
+export type AdminUser = { id: number; name: string; email: string; createdAt: string; campaigns: number; applications: number; isAdmin: boolean; verified: boolean };
 export type ResetStatus = 'waiting' | 'link_ready' | 'expired' | 'done' | 'dismissed';
 export type ResetRequest = { id: number; name: string; email: string; createdAt: string; isAdmin: boolean; status: ResetStatus };
 

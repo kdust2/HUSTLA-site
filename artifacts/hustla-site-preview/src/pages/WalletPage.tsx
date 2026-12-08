@@ -8,7 +8,7 @@ import { useMode } from '@/lib/mode';
 const kindLabel: Record<string, string> = {
   deposit: 'Deposit', earning: 'Earnings', pending: 'Pending earnings', release: 'Earnings cleared',
   withdrawal_request: 'Withdrawal requested', withdrawal_cancel: 'Withdrawal cancelled', withdrawal_reject: 'Withdrawal returned',
-  campaign_reserve: 'Reserved for a campaign', campaign_refund: 'Campaign refund', task_settled: 'Task paid', task_refund: 'Task refund',
+  campaign_reserve: 'Reserved for a campaign', campaign_refund: 'Campaign refund', task_settled: 'Task paid', task_refund: 'Task refund', refund_paid: 'Refund paid out',
 };
 const bucketLabel: Record<string, string> = { available: 'Available funds', reserved: 'Reserved', pending: 'Pending', withdrawable: 'Withdrawable' };
 const statusText: Record<WithdrawalStatus, string> = { requested: 'In the next payout', paid: 'Paid', rejected: 'Returned to wallet', cancelled: 'Cancelled' };

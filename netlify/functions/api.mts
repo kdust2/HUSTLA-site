@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 
 const scrypt = promisify(scryptCb) as (password: string, salt: Buffer, keylen: number) => Promise<Buffer>;
@@ -227,6 +227,15 @@ function ensureSchema(): Promise<void> {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       )`;
+      await sql`CREATE TABLE IF NOT EXISTS email_codes (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        code_hash TEXT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`;
+      await sql`CREATE INDEX IF NOT EXISTS email_codes_user_idx ON email_codes (user_id)`;
       await sql`CREATE INDEX IF NOT EXISTS assignments_campaign_idx ON assignments (campaign_id, status)`;
       await sql`CREATE INDEX IF NOT EXISTS assignments_worker_idx ON assignments (worker_id, id DESC)`;
       await sql`CREATE INDEX IF NOT EXISTS assignments_deadline_idx ON assignments (status, due_at)`;
@@ -249,6 +258,13 @@ function ensureSchema(): Promise<void> {
         await sql`ALTER TABLE wallet_ledger DROP CONSTRAINT IF EXISTS wallet_ledger_bucket_check`;
         await sql`ALTER TABLE wallet_ledger ADD CONSTRAINT wallet_ledger_bucket_check CHECK (bucket IN ('available','reserved','pending','withdrawable','payout_hold','fee'))`;
         await sql`INSERT INTO app_secrets (name, value) VALUES ('schema_v', '1') ON CONFLICT (name) DO UPDATE SET value = '1'`;
+      }
+      if (version < 2) {
+        await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMPTZ`;
+        await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ`;
+        // Accounts that already exist stay usable. Only new sign-ups need to confirm their email.
+        await sql`UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL`;
+        await sql`INSERT INTO app_secrets (name, value) VALUES ('schema_v', '2') ON CONFLICT (name) DO UPDATE SET value = '2'`;
       }
     })().catch((error) => { ready = null; throw error; });
   }
@@ -301,19 +317,87 @@ function throttle(key: string, max: number, windowMs: number) {
 const clientIp = (req: Request) =>
   (req.headers.get('x-forwarded-for') ?? req.headers.get('x-nf-client-connection-ip') ?? 'unknown').split(',')[0].trim();
 
-// Optional email through Resend. Without RESEND_API_KEY and MAIL_FROM, reset links are handed out by the admin instead.
-const emailEnabled = () => !!(process.env.RESEND_API_KEY && process.env.MAIL_FROM);
+// Email. Two ways to send: SMTP (for example Gmail with an app password; needs a paid Render instance) or Resend's HTTP API
+// (needs a verified domain). With neither set up, the site still works but cannot confirm email addresses.
+type Mailer = (to: string, subject: string, text: string) => Promise<boolean>;
+let testMailer: Mailer | null = null;
+export function setMailerForTests(fn: Mailer | null) { testMailer = fn; }
+const resendOn = () => !!(process.env.RESEND_API_KEY && process.env.MAIL_FROM);
+const smtpOn = () => !!(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+const emailEnabled = () => !!testMailer || resendOn() || smtpOn();
 async function sendMail(to: string, subject: string, text: string): Promise<boolean> {
-  if (!emailEnabled()) return false;
-  try {
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ from: process.env.MAIL_FROM, to: [to], subject, text }),
-    });
-    return res.ok;
-  } catch { return false; }
+  if (testMailer) return testMailer(to, subject, text);
+  if (resendOn()) {
+    try {
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ from: process.env.MAIL_FROM, to: [to], subject, text }),
+      });
+      return res.ok;
+    } catch { return false; }
+  }
+  if (smtpOn()) {
+    try {
+      const nodemailer = (await import('nodemailer')).default;
+      const port = Number(process.env.SMTP_PORT ?? 465);
+      const transport = nodemailer.createTransport({
+        host: process.env.SMTP_HOST, port, secure: port === 465,
+        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+        connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 15_000,
+      });
+      await transport.sendMail({ from: process.env.MAIL_FROM ?? process.env.SMTP_USER, to, subject, text });
+      return true;
+    } catch (error) {
+      console.error('smtp send failed', error instanceof Error ? error.message : error);
+      return false;
+    }
+  }
+  return false;
 }
+
+// ---------- is this a real email address? ----------
+const DISPOSABLE = new Set(['mailinator.com', 'guerrillamail.com', 'guerrillamail.net', 'guerrillamail.org', 'guerrillamailblock.com', 'sharklasers.com', 'grr.la', 'spam4.me',
+  '10minutemail.com', '10minutemail.net', '20minutemail.com', 'tempmail.com', 'temp-mail.org', 'temp-mail.io', 'tempmail.net', 'tempmailo.com', 'tempail.com', 'tempinbox.com',
+  'yopmail.com', 'yopmail.net', 'yopmail.fr', 'trashmail.com', 'trashmail.net', 'trashmail.de', 'getnada.com', 'nada.email', 'dispostable.com', 'throwawaymail.com', 'maildrop.cc',
+  'fakeinbox.com', 'mintemail.com', 'mohmal.com', 'emailondeck.com', 'moakt.com', 'tmpmail.org', 'tmpmail.net', 'burnermail.io', 'mailnesia.com', 'mailcatch.com', 'mytemp.email',
+  'mail.tm', 'mailtemp.net', 'inboxkitten.com', 'getairmail.com', 'discard.email', 'discardmail.com', 'fakemail.net', 'fakemailgenerator.com', 'emailfake.com', 'email-fake.com',
+  'crazymailing.com', 'mailforspam.com', 'spamgourmet.com', 'harakirimail.com', 'tempr.email', 'luxusmail.org', 'anonbox.net', 'dropmail.me', 'guerrillamail.biz', 'byom.de',
+  'minuteinbox.com', 'tempmailaddress.com', 'owlymail.com', 'mailpoof.com', 'jetable.org', 'spambox.us', 'trbvm.com', 'cuvox.de', 'dayrep.com', 'einrot.com', 'fleckens.hu',
+  'gustr.com', 'rhyta.com', 'superrito.com', 'teleworm.us', 'armyspy.com', 'jourrapide.com']);
+type DomainCheck = 'ok' | 'none' | 'unknown';
+function withTimeout<T>(promise: Promise<T>): Promise<T> {
+  return Promise.race([promise, new Promise<never>((_, reject) => setTimeout(() => reject(Object.assign(new Error('timeout'), { code: 'ETIMEOUT' })), 4000))]);
+}
+// Before refusing an address because its domain "does not exist", make sure DNS itself is working. A broken lookup must never block a real person.
+let dnsControl: { at: number; ok: boolean } | null = null;
+async function dnsIsWorking(dns: typeof import('node:dns')): Promise<boolean> {
+  if (dnsControl && Date.now() - dnsControl.at < 600_000) return dnsControl.ok;
+  let ok = false;
+  try { ok = (await withTimeout(dns.promises.resolveMx('gmail.com'))).length > 0; } catch { ok = false; }
+  dnsControl = { at: Date.now(), ok };
+  return ok;
+}
+async function realDomainCheck(domain: string): Promise<DomainCheck> {
+  const dns = await import('node:dns');
+  const missing = (error: any) => error?.code === 'ENOTFOUND' || error?.code === 'ENODATA';
+  try { if ((await withTimeout(dns.promises.resolveMx(domain))).length) return 'ok'; } catch (error) { if (!missing(error)) return 'unknown'; }
+  try { if ((await withTimeout(dns.promises.resolve4(domain))).length) return 'ok'; } catch (error) { if (!missing(error)) return 'unknown'; }
+  try { if ((await withTimeout(dns.promises.resolve6(domain))).length) return 'ok'; } catch (error) { if (!missing(error)) return 'unknown'; }
+  return (await dnsIsWorking(dns)) ? 'none' : 'unknown';
+}
+let domainChecker: (domain: string) => Promise<DomainCheck> = realDomainCheck;
+export function setDomainCheckerForTests(fn: ((domain: string) => Promise<DomainCheck>) | null) { domainChecker = fn ?? realDomainCheck; }
+async function assertRealEmail(email: string) {
+  if (process.env.SKIP_EMAIL_CHECKS === '1') return;
+  const domain = (email.split('@')[1] ?? '').toLowerCase();
+  const reserved = /(^|\.)(example\.(com|net|org)|test|invalid|localhost|local)$/;
+  if (!domain.includes('.') || DISPOSABLE.has(domain) || reserved.test(domain)) {
+    throw new HttpError(400, 'invalid_email', 'Please use a real email address that you can open. Temporary and fake addresses are not accepted.');
+  }
+  if ((await domainChecker(domain)) === 'none') throw new HttpError(400, 'invalid_email', 'That email address cannot receive mail. Please check it for typing mistakes.');
+}
+
 const appBase = (req: Request) => (process.env.APP_URL ?? new URL(req.url).origin).replace(/\/$/, '');
 
 const adminEmails = () => (process.env.ADMIN_EMAILS ?? '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
@@ -353,13 +437,13 @@ async function readSession(req: Request): Promise<{ u: number; p: string } | nul
   } catch { return null; }
 }
 
-type User = { id: number; name: string; email: string; isAdmin: boolean };
-const publicUser = (row: any): User => ({ id: row.id, name: row.name, email: row.email, isAdmin: isAdminEmail(row.email) });
+type User = { id: number; name: string; email: string; isAdmin: boolean; verified: boolean };
+const publicUser = (row: any): User => ({ id: row.id, name: row.name, email: row.email, isAdmin: isAdminEmail(row.email), verified: isAdminEmail(row.email) || !!row.email_verified_at });
 
 async function currentUser(req: Request): Promise<User | null> {
   const session = await readSession(req);
   if (!session) return null;
-  const rows = rowsOf(await sql`SELECT id, name, email, password_hash FROM users WHERE id = ${session.u}`);
+  const rows = rowsOf(await sql`SELECT id, name, email, password_hash, email_verified_at FROM users WHERE id = ${session.u} AND deleted_at IS NULL`);
   return rows[0] && safeEqual(session.p, fingerprint(rows[0].password_hash)) ? publicUser(rows[0]) : null;
 }
 async function requireUser(req: Request) {
@@ -371,6 +455,7 @@ async function requireUser(req: Request) {
 async function requireMember(req: Request) {
   const user = await requireUser(req);
   if (user.isAdmin) throw new HttpError(403, 'admin_account', 'The admin account only manages HUSTLA. Use a separate member account to try member features.');
+  if (emailEnabled() && !user.verified) throw new HttpError(403, 'email_not_verified', 'Please confirm your email address first.');
   return user;
 }
 async function requireAdmin(req: Request) {
@@ -623,6 +708,32 @@ async function lazySweep() {
   try { await runSweep(); } catch (error) { console.error('sweep failed', error); }
 }
 
+
+// ---------- confirming an email address ----------
+const CODE_MINUTES = 15;
+async function issueVerificationCode(userId: number, name: string, email: string): Promise<boolean> {
+  const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  await sql`DELETE FROM email_codes WHERE user_id = ${userId}::int`;
+  await sql`INSERT INTO email_codes (user_id, code_hash, expires_at) VALUES (${userId}::int, ${sha256(`${userId}:${code}`)}, now() + interval '15 minutes')`;
+  return sendMail(email, 'Your HUSTLA verification code',
+    `Hi ${name},\n\nYour HUSTLA verification code is ${code}\n\nIt expires in ${CODE_MINUTES} minutes. If you did not create a HUSTLA account, you can ignore this email.`);
+}
+
+// ---------- deleting an account ----------
+async function deletionBlockers(userId: number): Promise<string[]> {
+  const out: string[] = [];
+  const count = async (query: Promise<any>) => Number(rowsOf(await query)[0]?.n ?? 0);
+  const tasks = await count(sql`SELECT COUNT(*) AS n FROM assignments WHERE (worker_id = ${userId}::int OR publisher_id = ${userId}::int) AND status IN ('assigned','submitted','correction_requested','resubmitted','under_dispute')`);
+  if (tasks) out.push(`You have ${tasks} ${tasks === 1 ? 'task' : 'tasks'} in progress. Finish or resolve ${tasks === 1 ? 'it' : 'them'} first.`);
+  const campaigns = await count(sql`SELECT COUNT(*) AS n FROM campaigns WHERE owner_id = ${userId}::int AND status IN ('pending_review','live')`);
+  if (campaigns) out.push(`You have ${campaigns} ${campaigns === 1 ? 'campaign' : 'campaigns'} that ${campaigns === 1 ? 'is' : 'are'} live or waiting for review. Close ${campaigns === 1 ? 'it' : 'them'} first and your unassigned money comes back to your wallet.`);
+  const pending = await count(sql`SELECT (SELECT COUNT(*) FROM withdrawals WHERE user_id = ${userId}::int AND status = 'requested') + (SELECT COUNT(*) FROM deposits WHERE user_id = ${userId}::int AND status = 'requested') AS n`);
+  if (pending) out.push('You have a withdrawal or deposit that has not been processed yet. Wait for it to finish.');
+  const held = rowsOf(await sql`SELECT COALESCE(SUM(amount_p), 0) AS total FROM wallet_ledger WHERE user_id = ${userId}::int AND bucket IN ('available','reserved','pending','withdrawable','payout_hold')`)[0];
+  if (Number(held.total) !== 0) out.push(`Your wallet still holds ${cedis(Number(held.total))}. Withdraw your earnings first. For unused campaign funds, contact HUSTLA to get them refunded.`);
+  return out;
+}
+
 // ---------- routes ----------
 async function route(req: Request, path: string[]): Promise<Response> {
   const method = req.method;
@@ -631,7 +742,7 @@ async function route(req: Request, path: string[]): Promise<Response> {
   // auth
   if (a === 'auth') {
     if (b === 'me' && method === 'GET') {
-      return json({ user: await currentUser(req) });
+      return json({ user: await currentUser(req), verificationRequired: emailEnabled() });
     }
     if (b === 'signup' && method === 'POST') {
       const data = await body(req);
@@ -647,23 +758,28 @@ async function route(req: Request, path: string[]): Promise<Response> {
         if (!given) throw new HttpError(403, 'admin_code_required', 'This email is reserved for the HUSTLA admin. Enter the admin setup code.');
         if (!safeEqual(given, expected)) throw new HttpError(403, 'admin_code_invalid', 'That admin setup code is not right.');
       }
+      await assertRealEmail(email);
       const existing = rowsOf(await sql`SELECT id FROM users WHERE email = ${email}`);
       if (existing.length) throw new HttpError(409, 'email_taken', 'An account with that email already exists. Try signing in.');
       const hash = await hashPassword(password);
-      const rows = rowsOf(await sql`INSERT INTO users (email, name, password_hash) VALUES (${email}, ${name}, ${hash}) RETURNING id, name, email, password_hash`);
+      const rows = rowsOf(await sql`INSERT INTO users (email, name, password_hash, email_verified_at)
+        VALUES (${email}, ${name}, ${hash}, CASE WHEN ${isAdminEmail(email)}::boolean THEN now() ELSE NULL END)
+        RETURNING id, name, email, password_hash, email_verified_at`);
       const user = publicUser(rows[0]);
-      return json({ user }, 201, { 'set-cookie': await sessionCookie(user.id, rows[0].password_hash) });
+      // New members confirm their email with a code (when email sending is set up).
+      const emailSent = emailEnabled() && !user.verified ? await issueVerificationCode(user.id, user.name, user.email) : false;
+      return json({ user, verificationRequired: emailEnabled(), emailSent }, 201, { 'set-cookie': await sessionCookie(user.id, rows[0].password_hash) });
     }
     if (b === 'signin' && method === 'POST') {
       const data = await body(req);
       const email = (typeof data.email === 'string' ? data.email : '').trim().toLowerCase();
       const password = typeof data.password === 'string' ? data.password : '';
       throttle(`signin:${clientIp(req)}:${email}`, 10, 15 * 60_000);
-      const rows = rowsOf(await sql`SELECT id, name, email, password_hash FROM users WHERE email = ${email}`);
+      const rows = rowsOf(await sql`SELECT id, name, email, password_hash, email_verified_at FROM users WHERE email = ${email} AND deleted_at IS NULL`);
       const ok = await verifyPassword(password, rows[0]?.password_hash ?? DUMMY_HASH);
       if (!rows[0] || !ok) throw new HttpError(401, 'bad_credentials', 'Email or password is not right.');
       const user = publicUser(rows[0]);
-      return json({ user }, 200, { 'set-cookie': await sessionCookie(user.id, rows[0].password_hash) });
+      return json({ user, verificationRequired: emailEnabled() }, 200, { 'set-cookie': await sessionCookie(user.id, rows[0].password_hash) });
     }
     if (b === 'forgot' && method === 'POST') {
       throttle(`forgot:${clientIp(req)}`, 5, 15 * 60_000);
@@ -712,6 +828,39 @@ async function route(req: Request, path: string[]): Promise<Response> {
       const hash = await hashPassword(password);
       await sql`UPDATE users SET password_hash = ${hash} WHERE id = ${userId}`;
       await sql`UPDATE password_resets SET used_at = now() WHERE user_id = ${userId} AND used_at IS NULL`;
+      return json({ ok: true });
+    }
+    if (b === 'verify-email' && method === 'POST') {
+      const user = await requireUser(req);
+      if (user.verified) return json({ user });
+      throttle(`verify:${user.id}`, 30, 3600_000);
+      const data = await body(req);
+      const code = typeof data.code === 'string' ? data.code.replace(/\s/g, '') : '';
+      if (!/^\d{6}$/.test(code)) throw new HttpError(400, 'wrong_code', 'Enter the 6-digit code from your email.');
+      const row = rowsOf(await sql`SELECT id, code_hash, attempts, (expires_at > now()) AS fresh FROM email_codes WHERE user_id = ${user.id}::int ORDER BY id DESC LIMIT 1`)[0];
+      if (!row || !row.fresh) throw new HttpError(400, 'code_expired', 'That code has expired. Ask for a new one.');
+      if (row.attempts >= 5) {
+        await sql`DELETE FROM email_codes WHERE user_id = ${user.id}::int`;
+        throw new HttpError(429, 'too_many_attempts', 'Too many wrong codes. Ask for a new code.');
+      }
+      if (!safeEqual(row.code_hash, sha256(`${user.id}:${code}`))) {
+        const used = Number(rowsOf(await sql`UPDATE email_codes SET attempts = attempts + 1 WHERE id = ${row.id}::int RETURNING attempts`)[0].attempts);
+        const left = Math.max(0, 5 - used);
+        throw new HttpError(400, 'wrong_code', `That code is not right. You have ${left} ${left === 1 ? 'try' : 'tries'} left.`);
+      }
+      await sql`UPDATE users SET email_verified_at = now() WHERE id = ${user.id}::int`;
+      await sql`DELETE FROM email_codes WHERE user_id = ${user.id}::int`;
+      return json({ user: { ...user, verified: true } });
+    }
+    if (b === 'resend-code' && method === 'POST') {
+      const user = await requireUser(req);
+      if (user.verified) throw new HttpError(400, 'already_verified', 'Your email is already confirmed.');
+      if (!emailEnabled()) throw new HttpError(400, 'email_not_configured', 'HUSTLA cannot send emails yet. Please contact HUSTLA to confirm your account.');
+      throttle(`resend:${user.id}`, 6, 3600_000);
+      const last = rowsOf(await sql`SELECT (created_at > now() - interval '45 seconds') AS recent FROM email_codes WHERE user_id = ${user.id}::int ORDER BY id DESC LIMIT 1`)[0];
+      if (last?.recent) throw new HttpError(429, 'too_soon', 'Please wait a minute before asking for another code.');
+      const sent = await issueVerificationCode(user.id, user.name, user.email);
+      if (!sent) throw new HttpError(502, 'email_failed', 'We could not send the email right now. Please try again in a few minutes.');
       return json({ ok: true });
     }
     if (b === 'signout' && method === 'POST') {
@@ -1109,6 +1258,38 @@ async function route(req: Request, path: string[]): Promise<Response> {
     return json({ ok: true });
   }
 
+  // your own account
+  if (a === 'account') {
+    const user = await requireUser(req);
+    if (user.isAdmin) throw new HttpError(403, 'admin_account', 'The admin account cannot be deleted here.');
+    if (!b && method === 'GET') {
+      const blockers = await deletionBlockers(user.id);
+      return json({ user: { name: user.name, email: user.email, verified: user.verified }, canDelete: blockers.length === 0, blockers });
+    }
+    if (b === 'delete' && method === 'POST') {
+      throttle(`delete:${user.id}`, 5, 3600_000);
+      const data = await body(req);
+      const row = rowsOf(await sql`SELECT password_hash FROM users WHERE id = ${user.id}::int AND deleted_at IS NULL`)[0];
+      const password = typeof data.password === 'string' ? data.password : '';
+      if (!row || !(await verifyPassword(password, row.password_hash))) throw new HttpError(403, 'wrong_password', 'That password is not right.');
+      const blockers = await deletionBlockers(user.id);
+      if (blockers.length) throw new HttpError(409, 'cannot_delete', blockers.join(' '));
+      // Personal details go. Money records and task history stay, under "Deleted member", because they are needed for audits and disputes.
+      const done = rowsOf(await sql`WITH u AS (
+          UPDATE users SET name = 'Deleted member', email = 'deleted-' || id::text || '@deleted.invalid', password_hash = 'deleted', deleted_at = now(), email_verified_at = NULL
+          WHERE id = ${user.id}::int AND deleted_at IS NULL RETURNING id
+        ), pm AS (DELETE FROM payout_methods WHERE user_id IN (SELECT id FROM u) RETURNING 1),
+        nt AS (DELETE FROM notifications WHERE user_id IN (SELECT id FROM u) RETURNING 1),
+        pr AS (DELETE FROM password_resets WHERE user_id IN (SELECT id FROM u) RETURNING 1),
+        ec AS (DELETE FROM email_codes WHERE user_id IN (SELECT id FROM u) RETURNING 1),
+        rp AS (DELETE FROM reports WHERE reporter_id IN (SELECT id FROM u) RETURNING 1),
+        ap AS (UPDATE applications SET status = 'withdrawn' WHERE worker_id IN (SELECT id FROM u) AND status = 'pending' RETURNING 1)
+        SELECT id FROM u`);
+      if (!done.length) throw new HttpError(409, 'already_deleted', 'This account has already been deleted.');
+      return json({ ok: true }, 200, { 'set-cookie': clearCookie() });
+    }
+  }
+
   // notifications (members and the admin)
   if (a === 'notifications') {
     const user = await requireUser(req);
@@ -1178,7 +1359,7 @@ async function route(req: Request, path: string[]): Promise<Response> {
       (SELECT COUNT(*) FROM campaigns WHERE status = 'pending_review') AS pending,
       (SELECT COUNT(*) FROM campaigns WHERE status = 'live') AS live,
       (SELECT COUNT(*) FROM campaigns WHERE status = 'declined') AS declined,
-      (SELECT COUNT(*) FROM users) AS users,
+      (SELECT COUNT(*) FROM users WHERE deleted_at IS NULL) AS users,
       (SELECT COUNT(*) FROM password_resets WHERE used_at IS NULL AND dismissed_at IS NULL) AS resets,
       (SELECT COUNT(*) FROM withdrawals WHERE status = 'requested') AS withdrawals,
       (SELECT COUNT(*) FROM payout_methods WHERE verified_at IS NULL) AS unverified,
@@ -1192,14 +1373,23 @@ async function route(req: Request, path: string[]): Promise<Response> {
   }
   if (a === 'admin' && b === 'users' && method === 'GET') {
     await requireAdmin(req);
-    const rows = rowsOf(await sql`SELECT u.id, u.name, u.email, u.created_at,
+    const rows = rowsOf(await sql`SELECT u.id, u.name, u.email, u.created_at, u.email_verified_at,
         (SELECT COUNT(*) FROM campaigns c WHERE c.owner_id = u.id) AS campaigns,
         (SELECT COUNT(*) FROM applications a WHERE a.worker_id = u.id) AS applications
-      FROM users u ORDER BY u.created_at DESC LIMIT 500`);
+      FROM users u WHERE u.deleted_at IS NULL ORDER BY u.created_at DESC LIMIT 500`);
     return json({ users: rows.map((row) => ({
       id: row.id, name: row.name, email: row.email, createdAt: row.created_at,
       campaigns: Number(row.campaigns), applications: Number(row.applications), isAdmin: isAdminEmail(row.email),
+      verified: isAdminEmail(row.email) || !!row.email_verified_at,
     })) });
+  }
+  if (a === 'admin' && b === 'users' && c && path[3] === 'verify' && method === 'POST') {
+    await requireAdmin(req);
+    const id = Number(c);
+    if (!Number.isInteger(id)) throw new HttpError(400, 'invalid', 'Bad member id.');
+    const done = rowsOf(await sql`UPDATE users SET email_verified_at = now() WHERE id = ${id}::int AND deleted_at IS NULL AND email_verified_at IS NULL RETURNING id`);
+    if (!done.length) throw new HttpError(404, 'not_found', 'That member is already confirmed or does not exist.');
+    return json({ ok: true });
   }
   if (a === 'admin' && b === 'resets') {
     await requireAdmin(req);
@@ -1409,10 +1599,26 @@ async function route(req: Request, path: string[]): Promise<Response> {
     const amountP = toPesewas(data.amount);
     const note = str(data.note, 3, 200, 'Note');
     if (!amountP) throw new HttpError(400, 'invalid', 'Enter an amount in cedis, with at most 2 decimal places.');
-    if (!['deposit', 'earning', 'pending', 'release'].includes(kind)) throw new HttpError(400, 'invalid', 'Pick what kind of credit this is.');
+    if (!['deposit', 'earning', 'pending', 'release', 'refund'].includes(kind)) throw new HttpError(400, 'invalid', 'Pick what kind of entry this is.');
     const target = rowsOf(await sql`SELECT id, name FROM users WHERE email = ${email}`)[0];
     if (!target) throw new HttpError(404, 'not_found', 'No member has that email.');
     if (isAdminEmail(email)) throw new HttpError(400, 'admin_account', 'The admin account does not have a wallet.');
+    if (kind === 'refund') {
+      // Pays unused available funds back to a member (you send the money yourself, then record it here).
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const snap = await walletSnapshot(target.id, 'available');
+        if (snap.balance < amountP) throw new HttpError(400, 'insufficient_funds', 'That member does not have that much in available funds.');
+        const done = rowsOf(await sql`WITH bump AS (
+            UPDATE users SET wallet_seq = wallet_seq + 1 WHERE id = ${target.id}::int AND wallet_seq = ${snap.seq}::int RETURNING id
+          ), l AS (
+            INSERT INTO wallet_ledger (user_id, bucket, amount_p, kind, note, actor_id)
+            SELECT ${target.id}::int, 'available'::text, (-(${amountP}::bigint)), 'refund_paid'::text, ${note}::text, ${admin.id}::int FROM bump
+            RETURNING 1
+          ) SELECT id FROM bump`);
+        if (done.length) return json({ ok: true, name: target.name });
+      }
+      throw new HttpError(409, 'busy', 'That wallet was updated at the same moment. Please try again.');
+    }
     if (kind === 'release') {
       for (let attempt = 0; attempt < 4; attempt++) {
         const snap = await walletSnapshot(target.id, 'pending');

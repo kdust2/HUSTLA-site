@@ -40,6 +40,8 @@ export function TermsPage() {
         <ul>
           <li>You need to be 18 or older, or of full age where you live, to create an account.</li>
           <li>One person, one account. The same account can work as a Campaign Publisher and as a Task Worker.</li>
+          <li>Use a real email address that you can open. We may ask you to confirm it with a code, and we do not accept temporary or fake addresses.</li>
+          <li>You can delete your account at any time from the Account page, once you have no tasks in progress, live campaigns or money left in your wallet.</li>
           <li>Give accurate details and keep your password private. You are responsible for what happens on your account.</li>
           <li>We may pause or close an account that breaks these terms or puts other members or their money at risk.</li>
         </ul>
@@ -110,7 +112,7 @@ export function PrivacyPage() {
     <LegalLayout title="Privacy policy" intro={`This policy explains what personal information ${COMPANY} collects, why, and what your rights are. We follow Ghana's Data Protection Act, 2012 (Act 843).`}>
       <S h="1. What we collect">
         <ul>
-          <li><strong>Account details:</strong> your name, email address and a password. We never store your password itself, only a scrambled version that cannot be read back.</li>
+          <li><strong>Account details:</strong> your name, email address and a password. We never store your password itself, only a scrambled version that cannot be read back. We send a short code to your email to confirm that the address is yours.</li>
           <li><strong>Marketplace activity:</strong> campaigns you publish, applications you send, work you submit and the messages and evidence you add to a dispute.</li>
           <li><strong>Wallet and payout details:</strong> your balances, transaction history, withdrawal requests, and the mobile money network, number and registered name you add.</li>
           <li><strong>Technical data:</strong> a sign-in cookie that keeps you logged in, and short-term records used to slow down repeated sign-in attempts.</li>
@@ -143,13 +145,16 @@ export function PrivacyPage() {
       <S h="6. Your rights">
         <p>You can ask to see the personal information we hold about you, to correct it, and to ask us to delete it where we no longer need it. We may need to keep certain records, such as money records, as explained above. To make a request, use {CONTACT}.</p>
       </S>
-      <S h="7. Cookies and storage">
+      <S h="7. Deleting your account">
+        <p>You can delete your account yourself on the Account page. We remove your name, email address, mobile money number and notifications. We keep money records, and the tasks and disputes you took part in, under the name &ldquo;Deleted member&rdquo;, because we need them for audits, legal obligations and so that other members&rsquo; records stay correct. You can sign up again later with the same email, but you start with a new account.</p>
+      </S>
+      <S h="8. Cookies and storage">
         <p>We use one essential cookie to keep you signed in. We also remember your last Worker or Publisher mode on your own device. We do not use advertising cookies.</p>
       </S>
-      <S h="8. Children">
+      <S h="9. Children">
         <p>{COMPANY} is for people aged 18 and over. We do not knowingly collect information from children. If you think a child has signed up, tell us and we will remove the account.</p>
       </S>
-      <S h="9. Changes">
+      <S h="10. Changes">
         <p>If we change this policy in a way that matters, we will tell members. The date at the top shows when it was last updated.</p>
       </S>
     </LegalLayout>
